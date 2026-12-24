@@ -1,0 +1,17 @@
+# Build artifacts & local caches
+/target
+target/
+*.pw-tmp
+*.pw-bak-*
+*.log
+
+# Runtime screenshots, isolated browser profiles & user workspace state
+/evidence
+evidence/
+stage-profiles/
+workspaces/
+connectors.json
+failover.json
+*.local.json
+.env
+.env.*

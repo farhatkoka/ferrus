@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Productivity Workspace — Live Layered Architecture &amp; Harness Blueprint</title>
+<style>
+  :root {
+    --bg: #0a0f16;
+    --surface: #111822;
+    --surface-2: #16202e;
+    --border: #233245;
+    --text: #e7eef6;
+    --muted: #93a5bc;
+    --cyan: #38bdf8;
+    --emerald: #34d399;
+    --amber: #fbbf24;
+    --rose: #fb7185;
+    --violet: #a78bfa;
+    --copper: #f59e67;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(circle at 12% -5%, rgba(56,189,248,0.10), transparent 38%),
+      radial-gradient(circle at 88% 5%, rgba(245,158,103,0.08), transparent 38%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    line-height: 1.55;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 24px 18px 64px; }
+  header {
+    background: linear-gradient(145deg, rgba(22,32,46,0.96), rgba(13,19,28,0.96));
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 24px 26px;
+    margin-bottom: 20px;
+  }
+  .badge {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--copper);
+    background: rgba(245,158,103,0.12);
+    border: 1px solid rgba(245,158,103,0.32);
+    padding: 3px 10px;
+    border-radius: 999px;
+    margin-bottom: 10px;
+  }
+  h1 { margin: 0 0 8px; font-size: clamp(1.5rem, 3.6vw, 2.2rem); letter-spacing: -0.02em; }
+  .sub { margin: 0; color: var(--muted); max-width: 72ch; font-size: 0.96rem; }
+  .stats {
+    display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px;
+  }
+  .stat {
+    font-family: var(--mono); font-size: 11.5px;
+    background: #0d141d; border: 1px solid var(--border);
+    padding: 6px 11px; border-radius: 8px; color: #d6e2ee;
+  }
+  .stat b { color: var(--emerald); }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 20px 22px;
+    margin-bottom: 20px;
+  }
+  .kicker {
+    font-family: var(--mono); font-size: 11px; text-transform: uppercase;
+    letter-spacing: 0.09em; color: var(--amber); margin-bottom: 4px;
+  }
+  h2 { margin: 0 0 10px; font-size: 1.25rem; }
+  .hint { color: var(--muted); font-size: 0.86rem; font-family: var(--mono); margin-bottom: 10px; }
+
+  .stack-layout {
+    display: grid;
+    grid-template-columns: 1.35fr 0.95fr;
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 860px) {
+    .stack-layout { grid-template-columns: 1fr; }
+  }
+
+  .svg-wrap {
+    background: #0c131c;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px;
+    overflow-x: auto;
+  }
+  .svg-wrap svg { display: block; width: 100%; min-width: 560px; height: auto; }
+  .layer-group { cursor: pointer; transition: opacity 0.15s ease; }
+  .layer-group:hover .layer-rect { filter: brightness(1.18); }
+  .layer-group.active .layer-rect { stroke-width: 2.8 !important; }
+
+  .inspector {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 18px;
+    position: sticky;
+    top: 16px;
+  }
+  .insp-tag {
+    font-family: var(--mono); font-size: 11px; text-transform: uppercase;
+    letter-spacing: 0.08em; margin-bottom: 4px;
+  }
+  .insp-title { margin: 0 0 8px; font-size: 1.15rem; }
+  .insp-desc { margin: 0 0 12px; color: #d5e0ec; font-size: 0.92rem; }
+  .insp-sec {
+    margin-top: 12px; padding-top: 10px;
+    border-top: 1px solid rgba(147,165,188,0.16);
+  }
+  .insp-sec h4 {
+    margin: 0 0 6px; font-family: var(--mono); font-size: 11px;
+    text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted);
+  }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    font-family: var(--mono); font-size: 11px;
+    background: #0d141d; border: 1px solid var(--border);
+    padding: 3px 8px; border-radius: 6px; color: var(--cyan);
+  }
+  .insp-list { margin: 0; padding-left: 18px; font-size: 0.89rem; color: #d5e0ec; }
+  .insp-list li { margin-bottom: 5px; }
+
+  .pill-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .l-btn {
+    appearance: none; cursor: pointer;
+    font-family: var(--mono); font-size: 11.5px;
+    background: var(--surface-2); color: var(--muted);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px 10px;
+  }
+  .l-btn.active { color: var(--text); border-color: var(--cyan); background: rgba(56,189,248,0.14); }
+
+  .grid-2 {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px;
+  }
+  .mini {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 12px; padding: 15px 16px;
+  }
+  .mini h3 { margin: 0 0 6px; font-size: 0.98rem; color: var(--text); }
+  .mini p { margin: 0; font-size: 0.89rem; color: var(--muted); }
+  .mini code { font-family: var(--mono); font-size: 0.84em; color: var(--cyan); }
+  .mini.hi { border-left: 3px solid var(--emerald); }
+  .mini.warn { border-left: 3px solid var(--amber); }
+
+  .flow-wrap { background: #0c131c; border: 1px solid var(--border); border-radius: 12px; padding: 12px; overflow-x: auto; }
+  .flow-wrap svg { display: block; width: 100%; min-width: 640px; height: auto; }
+
+  footer {
+    text-align: center; color: var(--muted); font-family: var(--mono);
+    font-size: 11px; margin-top: 24px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="badge">Pure Rust · 5 Cargo Crates · Live Architecture Map</div>
+    <h1>Productivity Workspace — Interactive Layers &amp; Harness Blueprint</h1>
+    <p class="sub">
+      Exact map of the live codebase at <code>/home/farhat/projects/productivity-workspace</code>. Click any architectural layer below to inspect its real Rust modules, boundaries, invariants, and future Windows swap seam.
+    </p>
+    <div class="stats">
+      <div class="stat"><b>10</b> pure-Rust OS-agnostic modules</div>
+      <div class="stat"><b>5</b> thin OS seams (Linux → Windows)</div>
+      <div class="stat"><b>0</b> bundled Chromium / Electron bloat</div>
+      <div class="stat"><b>GTK 4.14+</b> · wayland-server · serde</div>
+    </div>
+  </header>
+
+  <section class="card">
+    <div class="kicker">Interactive Stack · Click Any Layer</div>
+    <h2>The 6 Working Layers of Productivity Workspace</h2>
+    <div class="pill-row" id="layer-pills"></div>
+
+    <div class="stack-layout">
+      <div class="svg-wrap">
+        <svg viewBox="0 0 640 530" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="6-layer architecture stack of Productivity Workspace">
+          <defs>
+            <marker id="down-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M0,1 L10,5 L0,9 z" fill="#64748b"/>
+            </marker>
+          </defs>
+
+          <!-- L6 -->
+          <g class="layer-group active" data-layer="l6">
+            <rect class="layer-rect" x="20" y="16" width="600" height="68" rx="12" fill="#172436" stroke="#38bdf8" stroke-width="2"/>
+            <text x="38" y="39" fill="#38bdf8" font-family="monospace" font-size="10.5" font-weight="700">LAYER 6 · GTK4 DESKTOP UI SHELL (src/ui/)</text>
+            <text x="38" y="59" fill="#e7eef6" font-family="sans-serif" font-size="13.5" font-weight="700">10 Cards · Unified Leader Tabs · Focus / Compact · Signal Beams</text>
+            <text x="38" y="75" fill="#93a5bc" font-family="monospace" font-size="9.5">board.rs · panel_card.rs · panel_content.rs · stage_view.rs · terminal_view.rs</text>
+          </g>
+          <line x1="320" y1="84" x2="320" y2="100" stroke="#64748b" stroke-width="1.6" marker-end="url(#down-a)"/>
+
+          <!-- L5 -->
+          <g class="layer-group" data-layer="l5">
+            <rect class="layer-rect" x="20" y="102" width="600" height="68" rx="12" fill="#162320" stroke="#34d399" stroke-width="1.8"/>
+            <text x="38" y="125" fill="#34d399" font-family="monospace" font-size="10.5" font-weight="700">LAYER 5 · PURE-RUST CORE ENGINE (OS-AGNOSTIC · 100% PORTABLE)</text>
+            <text x="38" y="145" fill="#e7eef6" font-family="sans-serif" font-size="13.5" font-weight="700">Workspace Model · Layout Geometry · Wire Routing · Persistence</text>
+            <text x="38" y="161" fill="#93a5bc" font-family="monospace" font-size="9.5">model.rs · geometry.rs · routing.rs · persistence.rs · failover.rs · example.rs</text>
+          </g>
+          <line x1="320" y1="170" x2="320" y2="186" stroke="#64748b" stroke-width="1.6" marker-end="url(#down-a)"/>
+
+          <!-- L4 -->
+          <g class="layer-group" data-layer="l4">
+            <rect class="layer-rect" x="20" y="188" width="600" height="68" rx="12" fill="#1f1b30" stroke="#a78bfa" stroke-width="1.8"/>
+            <text x="38" y="211" fill="#a78bfa" font-family="monospace" font-size="10.5" font-weight="700">LAYER 4 · MULTI-AGENT HARNESS (BOSS ↔ LEADER ↔ WORKERS)</text>
+            <text x="38" y="231" fill="#e7eef6" font-family="sans-serif" font-size="13.5" font-weight="700">Auto-Brief · Fwd Watcher · 6-Round Cap · Alert Dedup · Failover</text>
+            <text x="38" y="247" fill="#93a5bc" font-family="monospace" font-size="9.5">harness_layer.rs · workers.rs · failover.rs · boss_auto_mode · Boss Brief</text>
+          </g>
+          <line x1="320" y1="256" x2="320" y2="272" stroke="#64748b" stroke-width="1.6" marker-end="url(#down-a)"/>
+
+          <!-- L3 -->
+          <g class="layer-group" data-layer="l3">
+            <rect class="layer-rect" x="20" y="274" width="600" height="68" rx="12" fill="#231f14" stroke="#fbbf24" stroke-width="1.8"/>
+            <text x="38" y="297" fill="#fbbf24" font-family="monospace" font-size="10.5" font-weight="700">LAYER 3 · PROTOCOL BRIDGES (CDP · IPC · MCP · APP BRIDGES)</text>
+            <text x="38" y="317" fill="#e7eef6" font-family="sans-serif" font-size="13.5" font-weight="700">Ephemeral WebSocket CDP · Unix Socket ctl / pf_* MCP · App Bridges</text>
+            <text x="38" y="333" fill="#93a5bc" font-family="monospace" font-size="9.5">cdp.rs (RFC 6455 pure Rust) · pf_ipc.rs · bridge_maker.rs · files.rs</text>
+          </g>
+          <line x1="320" y1="342" x2="320" y2="358" stroke="#64748b" stroke-width="1.6" marker-end="url(#down-a)"/>
+
+          <!-- L2 -->
+          <g class="layer-group" data-layer="l2">
+            <rect class="layer-rect" x="20" y="360" width="600" height="68" rx="12" fill="#24191e" stroke="#f59e67" stroke-width="1.8"/>
+            <text x="38" y="383" fill="#f59e67" font-family="monospace" font-size="10.5" font-weight="700">LAYER 2 · EMBEDDED DISPLAY &amp; TERMINAL RUNTIME</text>
+            <text x="38" y="403" fill="#e7eef6" font-family="sans-serif" font-size="13.5" font-weight="700">Nested Wayland Compositor · Isolated Chrome Stage · Native PTY</text>
+            <text x="38" y="419" fill="#93a5bc" font-family="monospace" font-size="9.5">wayland_embed.rs (DMA-BUF + SHM + geom crop) · app_stage.rs · pty_term.rs</text>
+          </g>
+          <line x1="320" y1="428" x2="320" y2="444" stroke="#64748b" stroke-width="1.6" marker-end="url(#down-a)"/>
+
+          <!-- L1 -->
+          <g class="layer-group" data-layer="l1">
+            <rect class="layer-rect" x="20" y="446" width="600" height="68" rx="12" fill="#12171f" stroke="#64748b" stroke-width="1.8" stroke-dasharray="6 4"/>
+            <text x="38" y="469" fill="#94a3b8" font-family="monospace" font-size="10.5" font-weight="700">LAYER 1 · OS PLATFORM SEAMS (LINUX NOW → WINDOWS LATER)</text>
+            <text x="38" y="489" fill="#e7eef6" font-family="sans-serif" font-size="13.5" font-weight="700">Linux: PTY · Unix Sock · Wayland · .desktop  |  Win: ConPTY · Pipes · WebView2</text>
+            <text x="38" y="505" fill="#93a5bc" font-family="monospace" font-size="9.5">kernel /dev/dri/renderD128 · libxkbcommon · XDG_RUNTIME_DIR · Chromium ELF</text>
+          </g>
+        </svg>
+      </div>
+
+      <aside class="inspector" id="inspector"></aside>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="kicker">Live Runtime Loop</div>
+    <h2>How a Task Actually Flows Through the Harness</h2>
+    <div class="flow-wrap">
+      <svg viewBox="0 0 840 165" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Task execution loop across User, Boss, CDP, Leader, Workers, and Work Log">
+        <defs>
+          <marker id="fa-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L10,5 L0,9 z" fill="#34d399"/>
+          </marker>
+          <marker id="fa-y" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L10,5 L0,9 z" fill="#fbbf24"/>
+          </marker>
+          <marker id="fa-c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L10,5 L0,9 z" fill="#38bdf8"/>
+          </marker>
+        </defs>
+
+        <rect x="16" y="42" width="110" height="62" rx="10" fill="#17212e" stroke="#e7eef6"/>
+        <text x="71" y="70" text-anchor="middle" fill="#e7eef6" font-family="sans-serif" font-size="13" font-weight="700">You</text>
+        <text x="71" y="88" text-anchor="middle" fill="#93a5bc" font-family="monospace" font-size="9.5">Goal / Approve</text>
+
+        <line x1="126" y1="73" x2="160" y2="73" stroke="#38bdf8" stroke-width="2" marker-start="url(#fa-c)" marker-end="url(#fa-c)"/>
+
+        <rect x="164" y="34" width="142" height="78" rx="10" fill="#1f1b30" stroke="#a78bfa" stroke-width="1.8"/>
+        <text x="235" y="57" text-anchor="middle" fill="#a78bfa" font-family="monospace" font-size="10" font-weight="700">BOSS TAB</text>
+        <text x="235" y="77" text-anchor="middle" fill="#e7eef6" font-family="sans-serif" font-size="12.5" font-weight="700">Auto-Briefed AI</text>
+        <text x="235" y="96" text-anchor="middle" fill="#93a5bc" font-family="monospace" font-size="9">VERDICT · ISSUES · NEXT</text>
+
+        <line x1="306" y1="73" x2="346" y2="73" stroke="#fbbf24" stroke-width="2" marker-start="url(#fa-y)" marker-end="url(#fa-y)"/>
+        <text x="326" y="61" text-anchor="middle" fill="#fbbf24" font-family="monospace" font-size="9">CDP WS</text>
+
+        <rect x="350" y="34" width="148" height="78" rx="10" fill="#14231e" stroke="#34d399" stroke-width="1.8"/>
+        <text x="424" y="57" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="10" font-weight="700">LEADER CLI</text>
+        <text x="424" y="77" text-anchor="middle" fill="#e7eef6" font-family="sans-serif" font-size="12.5" font-weight="700">PTY + MCP + IPC</text>
+        <text x="424" y="96" text-anchor="middle" fill="#93a5bc" font-family="monospace" font-size="9">ask-boss / Fwd / Stop</text>
+
+        <line x1="498" y1="73" x2="538" y2="73" stroke="#34d399" stroke-width="2" marker-start="url(#fa-g)" marker-end="url(#fa-g)"/>
+        <text x="518" y="61" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="9">PTY</text>
+
+        <rect x="542" y="34" width="136" height="78" rx="10" fill="#172436" stroke="#38bdf8" stroke-width="1.8"/>
+        <text x="610" y="57" text-anchor="middle" fill="#38bdf8" font-family="monospace" font-size="10" font-weight="700">WORKERS</text>
+        <text x="610" y="77" text-anchor="middle" fill="#e7eef6" font-family="sans-serif" font-size="12.5" font-weight="700">Parallel Fleet</text>
+        <text x="610" y="96" text-anchor="middle" fill="#93a5bc" font-family="monospace" font-size="9">Auto alert &amp; failover</text>
+
+        <line x1="678" y1="73" x2="708" y2="73" stroke="#38bdf8" stroke-width="2" marker-end="url(#fa-c)"/>
+
+        <rect x="712" y="34" width="112" height="78" rx="10" fill="#17212e" stroke="#f59e67" stroke-width="1.6"/>
+        <text x="768" y="57" text-anchor="middle" fill="#f59e67" font-family="monospace" font-size="10" font-weight="700">EVIDENCE</text>
+        <text x="768" y="77" text-anchor="middle" fill="#e7eef6" font-family="sans-serif" font-size="12" font-weight="700">Work Log</text>
+        <text x="768" y="96" text-anchor="middle" fill="#93a5bc" font-family="monospace" font-size="9">Surface + Beams</text>
+
+        <!-- Feedback arc -->
+        <path d="M768,112 L768,142 L235,142 L235,114" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#fa-y)"/>
+        <text x="500" y="136" text-anchor="middle" fill="#a78bfa" font-family="monospace" font-size="9.5">Next review snapshot feeds back into Boss (bounded by boss_max_rounds = 6)</text>
+      </svg>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="kicker">Leveling Up</div>
+    <h2>How to Make This Harness 10× More Powerful</h2>
+    <div class="grid-2">
+      <div class="mini hi">
+        <h3>1. Machine-Readable Boss Verdicts</h3>
+        <p>Parse <code>VERDICT: APPROVE | REVISE | STOP</code> from Boss replies so <code>Leader</code> gets structured state transitions instead of raw prose — auto-closing clean loops and halting immediately on <code>STOP</code>.</p>
+      </div>
+      <div class="mini hi">
+        <h3>2. Live Diff + Screenshot Packets</h3>
+        <p>Whenever workers finish, attach a compact summary (changed files, test pass/fail line, git diff stat, Work surface artifact) automatically into the next <code>ask-boss</code> review turn so Boss judges real evidence, not vibes.</p>
+      </div>
+      <div class="mini hi">
+        <h3>3. Turn Slot 10 <code>Connectors</code> Real (MCP)</h3>
+        <p>Wire GitHub, Telegram, Gmail (drafts-only gate), and Drive as declarative MCP tool providers with per-connector scopes — keeping human confirmation on outbound side effects.</p>
+      </div>
+      <div class="mini warn">
+        <h3>4. Dynamic Layer Health &amp; Replay</h3>
+        <p>Upgrade this diagram into a live panel/view reading <code>ctl status</code>: live CDP port, active Wayland frame rate/crop rect, worker states, failover queue, and click-to-replay event traces from <code>Work log</code>.</p>
+      </div>
+      <div class="mini warn">
+        <h3>5. One-Button Cross-Check ("Council")</h3>
+        <p>Open two Boss tabs (e.g. Gemini + ChatGPT or Claude) and have <code>Leader</code> send the same evidence packet to both — surfacing disagreements before executing risky changes.</p>
+      </div>
+      <div class="mini warn">
+        <h3>6. Trait-Separated 5 OS Seams</h3>
+        <p>Keep the 10 pure-Rust core modules frozen and extract <code>PtyBackend</code>, <code>IpcBackend</code>, <code>EmbedBackend</code>, <code>DiscoveryBackend</code>, and <code>PathsBackend</code> so Windows drops right in with ConPTY + WebView2.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    docs/architecture-diagram.html · Self-contained offline map · Zero external scripts or CDNs
+  </footer>
+</div>
+
+<script>
+(function () {
+  var data = {
+    l6: {
+      tag: "Layer 6 · GTK4 Desktop UI",
+      color: "#38bdf8",
+      title: "10-Card Spatial Board & Views",
+      desc: "Pure GTK4 frontend with Compact board mode, full-bleed Focus view, Popout windows, Command Palette, unified single-row Leader Chrome tabs, and animated WireCanvas signal beams.",
+      files: ["src/ui/board.rs", "src/ui/panel_card.rs", "src/ui/panel_content.rs", "src/ui/stage_view.rs", "src/ui/terminal_view.rs", "src/ui/state.rs", "src/ui/popout.rs", "src/ui/palette.rs", "src/ui/style.rs", "src/ui/actions.rs"],
+      points: [
+        "Unified Leader header bar hosts [Leader] [Boss] + [Auto] [Fwd] [⋯] with zero double header.",
+        "StageSurfaceView clips strictly to logical xdg_surface geometry so DMA-BUF padding never shrinks Focus view.",
+        "Brief button in Boss status bar re-injects live role/rules/workers context on demand."
+      ]
+    },
+    l5: {
+      tag: "Layer 5 · Pure-Rust Core",
+      color: "#34d399",
+      title: "100% OS-Agnostic Domain Engine",
+      desc: "Zero Linux/Unix imports. Every workspace layout, panel rect, orthogonal wire route, undo snapshot, persistence schema, and replay session lives here and transfers straight to Windows untouched.",
+      files: ["src/model.rs", "src/geometry.rs", "src/routing.rs", "src/persistence.rs", "src/failover.rs", "src/example.rs", "src/assets.rs", "src/lib.rs"],
+      points: [
+        "PanelKind::ALL includes Slot 10 Connectors (dummy placeholder ready for MCP).",
+        "Obstacle-avoiding wire routing keeps Bezier/orthogonal links clean around cards.",
+        "Atomic JSON persistence under ~/.local/share/productivity-workspace/."
+      ]
+    },
+    l4: {
+      tag: "Layer 4 · Multi-Agent Harness",
+      color: "#a78bfa",
+      title: "Boss ↔ Leader ↔ Workers Loop",
+      desc: "Orchestrates privileged CLI agents alongside sandboxed Web AI reviewers. Tracks turn states, worker alert deduplication, quota failover, auto-briefing, and direct-chat forwarding.",
+      files: ["src/harness_layer.rs", "src/workers.rs", "src/failover.rs"],
+      points: [
+        "Auto-brief runs ONLY when Auto ON, Boss Ready, logged in, input found, and msg_count == 0.",
+        "Fwd watcher skips existing history on attach and forwards only newly completed non-streaming replies.",
+        "Bounded by boss_max_rounds (default 6) plus instant Stop cancellation."
+      ]
+    },
+    l3: {
+      tag: "Layer 3 · Bridges & Protocols",
+      color: "#fbbf24",
+      title: "CDP, IPC, MCP & App Bridges",
+      desc: "Pure-Rust protocol layer connecting the browser sandbox, Leader CLI, MCP tools, and local desktop apps — zero Python dependencies.",
+      files: ["src/cdp.rs", "src/pf_ipc.rs", "src/bridge_maker.rs", "src/files.rs"],
+      points: [
+        "cdp.rs implements HTTP/1.1 + SHA-1 + Base64 + RFC 6455 WebSocket on ephemeral --remote-debugging-port=0.",
+        "Stops honestly on needs_login and challenge_blocked (never bypasses logins/CAPTCHAs).",
+        "pf_ipc.rs serves ctl subcommands and pf_* MCP tools over local Unix socket."
+      ]
+    },
+    l2: {
+      tag: "Layer 2 · Embedded Runtime",
+      color: "#f59e67",
+      title: "Nested Wayland Compositor & PTY",
+      desc: "Runs its own private Wayland socket so native Linux GUI apps and Chromium render directly inside GTK4 textures — working on Hyprland, Sway, GNOME, KDE, and even X11 hosts.",
+      files: ["src/wayland_embed.rs", "src/app_stage.rs", "src/pty_term.rs"],
+      points: [
+        "Double-buffered pending_geometry crop + matching hit_test_toplevel origin fix Chromium 256px-aligned DMA-BUFs.",
+        "Clears Default/Preferences crash flags, passes --hide-crash-restore-bubble, and sends SIGTERM before SIGKILL.",
+        "Dismisses Chrome update nags and routes Boss OAuth popups strictly inside LeaderBoss."
+      ]
+    },
+    l1: {
+      tag: "Layer 1 · OS Seams",
+      color: "#94a3b8",
+      title: "Linux Today → Windows Later",
+      desc: "Only 5 small platform boundaries sit at the bottom of the stack. Swapping these 5 backends behind #[cfg(unix)] / #[cfg(windows)] traits ports the whole app without rewriting Layers 3–5.",
+      files: ["PTY → ConPTY", "Unix sock → Named Pipes", "Wayland+Chrome → WebView2 (CDP)", "SetParent / Job Objects", ".desktop/XDG → .lnk/%APPDATA%"],
+      points: [
+        "Browser preference: PW_CHROME_BIN → ungoogled-chromium → chromium → google-chrome → brave → vivaldi → edge.",
+        "No 400 MB browser bundled — uses distro security-patched binaries on Linux and built-in WebView2 on Windows.",
+        "Requires GTK 4.14+ on Linux (Arch, Fedora 40+, Ubuntu 24.04+, Debian 13+)."
+      ]
+    }
+  };
+
+  var pills = document.getElementById("layer-pills");
+  var insp = document.getElementById("inspector");
+  var groups = document.querySelectorAll(".layer-group");
+  var order = ["l6", "l5", "l4", "l3", "l2", "l1"];
+
+  order.forEach(function (k) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "l-btn" + (k === "l6" ? " active" : "");
+    b.textContent = data[k].tag.split(" · ")[0];
+    b.setAttribute("data-layer", k);
+    b.addEventListener("click", function () { select(k); });
+    pills.appendChild(b);
+  });
+
+  function select(k) {
+    var item = data[k];
+    if (!item) return;
+    groups.forEach(function (g) { g.classList.toggle("active", g.getAttribute("data-layer") === k); });
+    pills.querySelectorAll(".l-btn").forEach(function (b) { b.classList.toggle("active", b.getAttribute("data-layer") === k); });
+    insp.innerHTML =
+      '<div class="insp-tag" style="color:' + item.color + '">' + item.tag + '</div>' +
+      '<h3 class="insp-title">' + item.title + '</h3>' +
+      '<p class="insp-desc">' + item.desc + '</p>' +
+      '<div class="insp-sec"><h4>Modules / Seams</h4><div class="chips">' +
+      item.files.map(function (f) { return '<span class="chip">' + f + '</span>'; }).join("") +
+      '</div></div>' +
+      '<div class="insp-sec"><h4>Key Contracts &amp; Invariants</h4><ul class="insp-list">' +
+      item.points.map(function (p) { return '<li>' + p + '</li>'; }).join("") +
+      '</ul></div>';
+  }
+
+  groups.forEach(function (g) {
+    g.addEventListener("click", function () { select(g.getAttribute("data-layer")); });
+  });
+
+  select("l6");
+})();
+</script>
+</body>
+</html>
