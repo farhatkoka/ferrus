@@ -11,8 +11,7 @@ use crate::app_stage::{
 };
 use crate::bridge_maker::{BridgeBuildState, invoke_bridge_action};
 use crate::cdp::{
-    BOSS_PRESETS, discover_embedded_cdp_port, reload_target, resolve_boss_target,
-    select_boss_page_target,
+    BOSS_PRESETS, discover_embedded_cdp_port, reload_target, select_boss_page_target,
 };
 use crate::files::{add_local_artifact, local_hhmm_now};
 use crate::model::{
@@ -3996,22 +3995,27 @@ fn build_leader_card_body(
         if is_warn {
             sbar.add_css_class("pw-boss-status-warn");
         }
-        let (cdp_opt_in, last_verdict_tag) = {
+        let (cdp_opt_in, last_verdict_tag, fsm_label) = {
             let s = state.borrow();
+            let fsm_l = s
+                .boss_tab_states
+                .get(&active_tab.id)
+                .map(|rt| rt.fsm.label().to_string())
+                .unwrap_or_else(|| "Detached".to_string());
             (
                 s.boss_cdp_opt_in,
                 s.boss_last_verdict
                     .as_ref()
                     .map(|v| v.decision.label().to_string()),
+                fsm_l,
             )
         };
         let st_txt = boss_status.unwrap_or_else(|| {
             if cdp_opt_in {
-                if let Some(port) = discover_embedded_cdp_port(&state.borrow().stage_profile_dir())
-                {
-                    format!("{} · CDP :{port}", active_tab.label)
+                if let Some(port) = discover_embedded_cdp_port(&state.borrow().boss_profile_dir()) {
+                    format!("{} · {fsm_label} · CDP :{port}", active_tab.label)
                 } else {
-                    format!("{} · CDP opt-in", active_tab.label)
+                    format!("{} · {fsm_label}", active_tab.label)
                 }
             } else if let Some(vt) = last_verdict_tag {
                 format!("{} · {vt}", active_tab.label)
@@ -4026,12 +4030,38 @@ fn build_leader_card_body(
         st_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
         sbar.append(&st_lbl);
 
-        // Clipboard Bridge (default v0.1): works with ANY web AI site, zero selectors, zero extension.
+        // One-time setup manual (docs/boss-manual.md) separated from compact per-turn Copy Packet.
+        let copy_manual_btn = gtk::Button::with_label("Copy Manual");
+        copy_manual_btn.set_has_frame(false);
+        copy_manual_btn.add_css_class("pw-worker-mini-btn");
+        copy_manual_btn.set_tooltip_text(Some(
+            "Copy docs/boss-manual.md for one-time Gemini Gem / Claude Project / Custom GPT setup",
+        ));
+        {
+            let st_cm = Rc::clone(state);
+            let refresh_l = Rc::clone(&actions.refresh_leader);
+            copy_manual_btn.connect_clicked(move |btn| {
+                let manual = {
+                    let s = st_cm.borrow();
+                    let proj = crate::ui::board::infer_workspace_project_dir_pub(s.active_ws());
+                    proj.map(|d| d.join("docs/boss-manual.md"))
+                        .and_then(|p| std::fs::read_to_string(p).ok())
+                        .unwrap_or_else(|| crate::cdp::BOSS_MANUAL_MD.to_string())
+                };
+                btn.clipboard().set_text(&manual);
+                st_cm.borrow_mut().boss_last_status =
+                    Some("Copied Boss Manual (paste in Gem/Project)".to_string());
+                refresh_l();
+            });
+        }
+        sbar.append(&copy_manual_btn);
+
+        // Clipboard Bridge (default v0.1): lean [PF::PACKET] only (~15-20 lines).
         let copy_pkt_btn = gtk::Button::with_label("Copy Packet");
         copy_pkt_btn.set_has_frame(false);
         copy_pkt_btn.add_css_class("pw-worker-mini-btn");
         copy_pkt_btn.set_tooltip_text(Some(
-            "Copy Boss role brief + live evidence packet (git diff, screenshots, test signals) to clipboard",
+            "Copy lean [PF::PACKET] live state, diff stat & concise test signals (~15-20 lines)",
         ));
         {
             let st_cp = Rc::clone(state);
@@ -4040,25 +4070,59 @@ fn build_leader_card_body(
                 let packet = {
                     let s = st_cp.borrow();
                     let proj = crate::ui::board::infer_workspace_project_dir_pub(s.active_ws());
-                    format!(
-                        "{}{}",
-                        crate::cdp::build_boss_context_snapshot(s.active_ws()),
-                        crate::cdp::build_evidence_packet(s.active_ws(), proj.as_deref())
-                    )
+                    crate::cdp::build_evidence_packet(s.active_ws(), proj.as_deref(), false)
                 };
                 btn.clipboard().set_text(&packet);
                 st_cp.borrow_mut().boss_last_status =
-                    Some("Copied Brief + Evidence (Ctrl+V)".to_string());
+                    Some("Copied lean [PF::PACKET] (Ctrl+V)".to_string());
                 refresh_l();
             });
         }
         sbar.append(&copy_pkt_btn);
 
+        // Cross-distro internal GTK4 screenshot capture (WidgetPaintable -> PNG -> Clipboard).
+        let shot_btn = gtk::Button::with_label("Shot");
+        shot_btn.set_has_frame(false);
+        shot_btn.add_css_class("pw-worker-mini-btn");
+        shot_btn.set_tooltip_text(Some(
+            "Capture Productivity Workspace internally via GTK4, save to evidence/boss-shot-*.png & load clipboard for Ctrl+V",
+        ));
+        {
+            let st_sh = Rc::clone(state);
+            let refresh_l = Rc::clone(&actions.refresh_leader);
+            shot_btn.connect_clicked(move |btn| {
+                let save_path = {
+                    let s = st_sh.borrow();
+                    let base = crate::ui::board::infer_workspace_project_dir_pub(s.active_ws())
+                        .unwrap_or_else(|| s.store.root_dir().to_path_buf());
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    base.join("evidence").join(format!("boss-shot-{ts}.png"))
+                };
+                match crate::ui::board::capture_widget_to_png_and_clipboard(
+                    btn.upcast_ref::<gtk::Widget>(),
+                    &save_path,
+                ) {
+                    Ok(_) => {
+                        st_sh.borrow_mut().boss_last_status =
+                            Some("Screenshot ready — press Ctrl+V in Boss".to_string());
+                    }
+                    Err(err) => {
+                        st_sh.borrow_mut().boss_last_status = Some(format!("Shot error: {err}"));
+                    }
+                }
+                refresh_l();
+            });
+        }
+        sbar.append(&shot_btn);
+
         let paste_btn = gtk::Button::with_label("Paste Verdict");
         paste_btn.set_has_frame(false);
         paste_btn.add_css_class("pw-worker-mini-btn");
         paste_btn.set_tooltip_text(Some(
-            "Read Boss reply from clipboard, parse VERDICT (APPROVE/REVISE/STOP), halt on STOP, and send to Leader",
+            "Read Boss reply from clipboard, parse VERDICT (NEED_INFO/APPROVE/REVISE/STOP) & NEED:, auto-capture on NEED: SCREENSHOT, and send to Leader",
         ));
         {
             let st_pv = Rc::clone(state);
@@ -4070,6 +4134,7 @@ fn build_leader_card_body(
                 let ref_inner = Rc::clone(&refresh_l);
                 let log_inner = Rc::clone(&sync_log);
                 let tlabel = tab_lbl.clone();
+                let widget_for_shot = btn.upcast_ref::<gtk::Widget>().clone();
                 btn.clipboard()
                     .read_text_async(gtk::gio::Cancellable::NONE, move |res| {
                         let Ok(Some(gstr)) = res else {
@@ -4086,6 +4151,27 @@ fn build_leader_card_body(
                             return;
                         }
                         let verdict = crate::cdp::parse_boss_verdict(&reply);
+                        let auto_shot_ok = if verdict.wants_screenshot() {
+                            let save_path = {
+                                let s = st_inner.borrow();
+                                let base = crate::ui::board::infer_workspace_project_dir_pub(
+                                    s.active_ws(),
+                                )
+                                .unwrap_or_else(|| s.store.root_dir().to_path_buf());
+                                let ts = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_secs())
+                                    .unwrap_or(0);
+                                base.join("evidence").join(format!("boss-shot-{ts}.png"))
+                            };
+                            crate::ui::board::capture_widget_to_png_and_clipboard(
+                                &widget_for_shot,
+                                &save_path,
+                            )
+                            .is_ok()
+                        } else {
+                            false
+                        };
                         let mut fwd_to_leader = None;
                         {
                             let mut s = st_inner.borrow_mut();
@@ -4104,15 +4190,30 @@ fn build_leader_card_body(
                                     s.boss_last_status =
                                         Some("Pasted APPROVE → Leader".to_string());
                                 }
+                                crate::cdp::BossDecision::NeedInfo => {
+                                    s.boss_last_status = Some(if auto_shot_ok {
+                                        "Screenshot ready — press Ctrl+V in Boss".to_string()
+                                    } else {
+                                        "Boss → Leader (fetching info…)".to_string()
+                                    });
+                                }
                                 crate::cdp::BossDecision::Revise => {
-                                    s.boss_last_status = Some("Pasted REVISE → Leader".to_string());
+                                    s.boss_last_status = Some(if auto_shot_ok {
+                                        "Screenshot ready — press Ctrl+V in Boss".to_string()
+                                    } else {
+                                        "Pasted REVISE → Leader".to_string()
+                                    });
                                 }
                                 crate::cdp::BossDecision::Unknown => {
-                                    s.boss_last_status = Some("Pasted reply → Leader".to_string());
+                                    s.boss_last_status = Some(if auto_shot_ok {
+                                        "Screenshot ready — press Ctrl+V in Boss".to_string()
+                                    } else {
+                                        "Pasted reply → Leader".to_string()
+                                    });
                                 }
                             }
                             let eid = format!("evt-boss-paste-{}", s.active_ws().events.len() + 1);
-                            let preview: String = reply.chars().take(64).collect();
+                            let preview = crate::cdp::truncate_line(&reply, 64);
                             s.active_ws_mut().push_event_dedup(crate::model::Event {
                                 event_id: eid,
                                 request_id: "req-boss-paste".to_string(),
@@ -4157,7 +4258,7 @@ fn build_leader_card_body(
             cdp_btn.add_css_class("pw-workers-auto-on");
         }
         cdp_btn.set_tooltip_text(Some(
-            "Opt-in legacy CDP automation (OFF by default so Google Sign-In works in clean unflagged Chrome; reopen tab after toggling)",
+            "Opt-in CDP automation using isolated stage-profiles/boss (127.0.0.1 only; OFF by default so Google Sign-In works cleanly)",
         ));
         {
             let st_cdp = Rc::clone(state);
@@ -4166,6 +4267,9 @@ fn build_leader_card_body(
                 {
                     let mut s = st_cdp.borrow_mut();
                     s.boss_cdp_opt_in = !s.boss_cdp_opt_in;
+                    for rt in s.boss_tab_states.values_mut() {
+                        rt.reset_manual_hold();
+                    }
                     s.boss_last_status = Some(if s.boss_cdp_opt_in {
                         "CDP opt-in ON (Close & reopen tab)".to_string()
                     } else {
@@ -4183,9 +4287,17 @@ fn build_leader_card_body(
             reload_btn.add_css_class("pw-worker-mini-btn");
             {
                 let st_r = Rc::clone(state);
+                let tid_r = active_tab.id.clone();
                 let url_r = url.clone();
                 reload_btn.connect_clicked(move |_| {
-                    let pdir = st_r.borrow().stage_profile_dir();
+                    let pdir = {
+                        let mut s = st_r.borrow_mut();
+                        s.boss_tab_states
+                            .entry(tid_r.clone())
+                            .or_default()
+                            .reset_manual_hold();
+                        s.boss_profile_dir()
+                    };
                     let u = url_r.clone();
                     std::thread::spawn(move || {
                         if let Some(port) = discover_embedded_cdp_port(&pdir)
@@ -4202,7 +4314,7 @@ fn build_leader_card_body(
             brief_btn.set_has_frame(false);
             brief_btn.add_css_class("pw-worker-mini-btn");
             brief_btn.set_tooltip_text(Some(
-                "Send Boss role, harness boundaries, rules, workers & Work surface brief to this chat (CDP opt-in)",
+                "Send [PF::BRIEF] role, Leader identity, rules, workers & contract to this chat (CDP opt-in)",
             ));
             {
                 let st_b = Rc::clone(state);
@@ -4211,10 +4323,12 @@ fn build_leader_card_body(
                 brief_btn.connect_clicked(move |_| {
                     {
                         let mut s = st_b.borrow_mut();
-                        s.boss_briefed_keys.remove(&tid_b);
+                        let rt = s.boss_tab_states.entry(tid_b.clone()).or_default();
+                        rt.briefed = false;
+                        rt.reset_manual_hold();
                         s.boss_brief_pending_key = Some(tid_b.clone());
                         s.boss_last_poll_at = None;
-                        s.boss_last_status = Some("Queuing Boss brief…".to_string());
+                        s.boss_last_status = Some("Queuing [PF::BRIEF]…".to_string());
                     }
                     refresh_l();
                 });
@@ -4231,7 +4345,7 @@ fn build_leader_card_body(
                 let council_cb = Rc::clone(&actions.run_boss_council);
                 council_btn.connect_clicked(move |_| {
                     council_cb(
-                        "Review the live evidence packet and respond using VERDICT: APPROVE | REVISE | STOP, ISSUES:, and NEXT:.".to_string(),
+                        "Review the live evidence packet and respond using VERDICT: NEED_INFO | APPROVE | REVISE | STOP, NEED:, ISSUES:, and NEXT (Leader):.".to_string(),
                     );
                 });
             }
@@ -4254,8 +4368,7 @@ fn build_leader_card_body(
                         }
                     }
                     s.boss_last_status = None;
-                    s.boss_briefed_keys.remove(&tid_x);
-                    s.boss_fwd_baseline = None;
+                    s.boss_tab_states.remove(&tid_x);
                 }
                 refresh_l();
             });
@@ -4288,8 +4401,8 @@ fn build_leader_card_body(
         card.append(&title);
 
         let desc = gtk::Label::new(Some(
-            "Opens any Web AI chat in a clean unflagged browser (no remote-debugging flag, so Google Sign-In works normally). \
-             Use Copy Packet & Paste Verdict to relay evidence and verdicts to Leader — or opt into CDP inside the bar.",
+            "Opens any Web AI chat in isolated stage-profiles/boss (no remote-debugging flag by default, so Google Sign-In works cleanly). \
+             Use Copy Manual once, then Copy Packet, Shot & Paste Verdict — or opt into CDP inside the bar.",
         ));
         desc.add_css_class("pw-muted-text");
         desc.set_wrap(true);

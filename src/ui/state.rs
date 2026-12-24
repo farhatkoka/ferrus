@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
@@ -10,7 +10,7 @@ use gtk::glib;
 use crate::app_stage::AppStageState;
 use crate::assets::ExampleAssetPaths;
 use crate::bridge_maker::{BridgeRegistry, sync_built_bridge_into_ws};
-use crate::cdp::BossVerdict;
+use crate::cdp::{BossTabRuntime, BossVerdict};
 use crate::connectors::ConnectorRegistry;
 use crate::example::{ExampleSession, ReplayPlayback};
 use crate::failover::FailoverRegistry;
@@ -103,10 +103,9 @@ pub struct AppState {
     pub boss_rounds_used: u32,
     pub boss_last_status: Option<String>,
     pub boss_show_picker: bool,
-    pub boss_briefed_keys: HashSet<String>,
     pub boss_brief_pending_key: Option<String>,
     pub boss_poll_in_flight: bool,
-    pub boss_fwd_baseline: Option<(String, usize, String)>,
+    pub boss_tab_states: HashMap<String, BossTabRuntime>,
     pub boss_last_poll_at: Option<Instant>,
     pub boss_last_verdict: Option<BossVerdict>,
     pub boss_last_council_summary: Option<String>,
@@ -189,10 +188,9 @@ impl AppState {
             boss_rounds_used: 0,
             boss_last_status: None,
             boss_show_picker: false,
-            boss_briefed_keys: HashSet::new(),
             boss_brief_pending_key: None,
             boss_poll_in_flight: false,
-            boss_fwd_baseline: None,
+            boss_tab_states: HashMap::new(),
             boss_last_poll_at: None,
             boss_last_verdict: None,
             boss_last_council_summary: None,
@@ -404,6 +402,10 @@ impl AppState {
 
     pub fn stage_profile_dir(&self) -> std::path::PathBuf {
         self.store.root_dir().join("stage-profiles").join("chrome")
+    }
+
+    pub fn boss_profile_dir(&self) -> std::path::PathBuf {
+        self.store.root_dir().join("stage-profiles").join("boss")
     }
 
     #[must_use]

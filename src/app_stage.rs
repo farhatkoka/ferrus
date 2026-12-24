@@ -708,8 +708,18 @@ pub fn build_embedded_launch_spec(
         || hint_l.contains("antigravity")
         || hint_l.contains("codex");
 
+    let mut launch_program = program.clone();
     if is_chromium {
+        // App Stage Chrome is strictly isolated in `stage-profiles/chrome` and bypasses distro
+        // wrapper scripts (which source `~/.config/chrome-flags.conf` and can inject host flags
+        // like `--remote-debugging-port=9222`) so browsing and Google Sign-In stay unflagged.
+        if let Some(direct) = direct_chromium_binary_for(&prog_l) {
+            launch_program = direct;
+        }
         let profile_dir = profiles_root.join("chrome");
+        args.retain(|a| {
+            !a.starts_with("--remote-debugging-") && !a.starts_with("--remote-allow-origins")
+        });
         if !args.iter().any(|a| a.starts_with("--ozone-platform")) {
             args.push("--ozone-platform=wayland".to_string());
         }
@@ -771,11 +781,45 @@ pub fn build_embedded_launch_spec(
     let env_remove = vec!["DISPLAY".to_string()];
 
     Some(EmbeddedLaunchSpec {
-        program: program.clone(),
+        program: launch_program,
         args,
         env_set,
         env_remove,
     })
+}
+
+/// Resolves a Chromium-family wrapper script name (e.g. `google-chrome-stable`) to its direct
+/// ELF binary so distro wrappers never inject `~/.config/chrome-flags.conf` (`--remote-debugging-port=9222`)
+/// into isolated App Stage browser windows.
+#[must_use]
+fn direct_chromium_binary_for(prog_l: &str) -> Option<String> {
+    let candidates: &[&str] = if prog_l.contains("brave") {
+        &["/usr/lib/brave-browser/brave", "/opt/brave.com/brave/brave"]
+    } else if prog_l.contains("vivaldi") {
+        &["/opt/vivaldi/vivaldi-bin"]
+    } else if prog_l.contains("edge") {
+        &["/opt/microsoft/msedge/msedge"]
+    } else if prog_l.contains("ungoogled") {
+        &["/usr/lib/ungoogled-chromium/chromium"]
+    } else if prog_l.contains("chromium") {
+        &[
+            "/usr/lib/ungoogled-chromium/chromium",
+            "/usr/lib/chromium/chromium",
+            "/usr/lib64/chromium-browser/chromium-browser",
+            "/usr/lib/chromium-browser/chromium-browser",
+        ]
+    } else {
+        &[
+            "/opt/google/chrome/chrome",
+            "/opt/google/chrome/google-chrome",
+        ]
+    };
+    for p in candidates {
+        if Path::new(p).is_file() {
+            return Some((*p).to_string());
+        }
+    }
+    detect_chromium_binary()
 }
 
 /// Cross-distro Chromium-family binary lookup for the embedded `Boss` Web AI tab.
@@ -930,9 +974,10 @@ pub fn clean_stale_chromium_singleton(profile_dir: &Path) {
 }
 
 /// Builds a Wayland-isolated chromeless (`--app=<url>`) launch command for the `Leader` card's
-/// `Boss` Web AI tab, sharing `stage-profiles/chrome`. Defaults to a clean unflagged browser
-/// (`enable_cdp = false`) so Google Sign-In works normally; `--remote-debugging-port=0` is added
-/// strictly when the user opts in to legacy CDP automation.
+/// `Boss` Web AI tab, isolated in `stage-profiles/boss` (separate from App Stage Chrome's
+/// `stage-profiles/chrome`). Defaults to a clean unflagged browser (`enable_cdp = false`) so
+/// Google Sign-In works normally; when the user opts in (`enable_cdp = true`), CDP binds
+/// strictly to `127.0.0.1` with an ephemeral port and never passes `--remote-allow-origins=*`.
 #[must_use]
 pub fn build_boss_launch_spec(
     program: &str,
@@ -941,7 +986,7 @@ pub fn build_boss_launch_spec(
     state_root: &Path,
     enable_cdp: bool,
 ) -> EmbeddedLaunchSpec {
-    let profile_dir = state_root.join("stage-profiles").join("chrome");
+    let profile_dir = state_root.join("stage-profiles").join("boss");
     let mut args = vec![
         "--ozone-platform=wayland".to_string(),
         format!("--user-data-dir={}", profile_dir.display()),
@@ -954,6 +999,7 @@ pub fn build_boss_launch_spec(
         "--disable-session-crashed-bubble".to_string(),
     ];
     if enable_cdp {
+        args.push("--remote-debugging-address=127.0.0.1".to_string());
         args.push("--remote-debugging-port=0".to_string());
     }
     let env_set = vec![
@@ -1117,7 +1163,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_boss_launch_spec_sharing_stage_profile_and_ephemeral_cdp() {
+    fn builds_boss_launch_spec_with_isolated_profile_and_hardened_cdp() {
         let root = Path::new("/tmp/pf-boss-test");
         let clean_spec = build_boss_launch_spec(
             "/usr/bin/google-chrome-stable",
@@ -1129,7 +1175,7 @@ mod tests {
         assert!(
             clean_spec
                 .args
-                .contains(&"--user-data-dir=/tmp/pf-boss-test/stage-profiles/chrome".to_string())
+                .contains(&"--user-data-dir=/tmp/pf-boss-test/stage-profiles/boss".to_string())
         );
         assert!(
             clean_spec
@@ -1140,7 +1186,13 @@ mod tests {
             !clean_spec
                 .args
                 .iter()
-                .any(|a| a.starts_with("--remote-debugging-port"))
+                .any(|a| a.starts_with("--remote-debugging-"))
+        );
+        assert!(
+            !clean_spec
+                .args
+                .iter()
+                .any(|a| a.starts_with("--remote-allow-origins"))
         );
         assert!(
             !clean_spec
@@ -1165,17 +1217,39 @@ mod tests {
         assert!(
             cdp_spec
                 .args
+                .contains(&"--remote-debugging-address=127.0.0.1".to_string())
+        );
+        assert!(
+            cdp_spec
+                .args
                 .contains(&"--remote-debugging-port=0".to_string())
+        );
+        assert!(
+            !cdp_spec
+                .args
+                .iter()
+                .any(|a| a.starts_with("--remote-allow-origins"))
         );
 
         let stage_chrome =
             build_embedded_launch_spec("/opt/google/chrome/chrome", "chrome", "pf-stage-1", root)
                 .unwrap();
         assert!(
+            stage_chrome
+                .args
+                .contains(&"--user-data-dir=/tmp/pf-boss-test/stage-profiles/chrome".to_string())
+        );
+        assert!(
             !stage_chrome
                 .args
                 .iter()
-                .any(|a| a.starts_with("--remote-debugging-port"))
+                .any(|a| a.starts_with("--remote-debugging-"))
+        );
+        assert!(
+            !stage_chrome
+                .args
+                .iter()
+                .any(|a| a.starts_with("--remote-allow-origins"))
         );
     }
 

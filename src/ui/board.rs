@@ -2540,18 +2540,40 @@ pub fn build_and_present(
                         && (manual_brief || due)
                         && let Some(btab) = active_boss
                     {
-                        let pdir = s.stage_profile_dir();
+                        let pdir = s.boss_profile_dir();
                         let auto_mode = s.active_ws().boss_auto_mode;
                         let auto_fwd = s.active_ws().boss_auto_forward_direct;
-                        let already_briefed = s.boss_briefed_keys.contains(&btab.id);
                         let manual = s.boss_brief_pending_key.take().is_some();
+                        let rt_snap = s
+                            .boss_tab_states
+                            .entry(btab.id.clone())
+                            .or_default()
+                            .clone();
+                        if manual {
+                            s.boss_tab_states
+                                .entry(btab.id.clone())
+                                .or_default()
+                                .reset_manual_hold();
+                        }
+                        // Fail closed: never poll or send while halted on AuthOrChallenge or Paused.
+                        let blocked_by_fsm = !manual
+                            && matches!(
+                                rt_snap.fsm,
+                                crate::cdp::BossCdpFsm::AuthOrChallenge
+                                    | crate::cdp::BossCdpFsm::Paused
+                            );
+                        let cooldown_ok = manual
+                            || rt_snap
+                                .can_start_automated_turn(std::time::Instant::now())
+                                .is_ok();
+                        let already_briefed = rt_snap.briefed;
                         let brief_text = format!(
-                            "{}Acknowledge briefly in 1-2 lines that you understand your role as Boss and are ready for Leader reports or direct instructions.",
-                            crate::cdp::build_boss_context_snapshot(s.active_ws())
+                            "{}Acknowledge briefly in 1 concise line that you understand your role as Boss and await instructions (omit VERDICT: on casual chat).",
+                            boss_brief_for_state(&s)
                         );
-                        let prev_baseline = s.boss_fwd_baseline.clone();
-                        let can_auto_brief = manual || (auto_mode && !already_briefed);
-                        if can_auto_brief || auto_fwd {
+                        let can_auto_brief =
+                            manual || (auto_mode && !already_briefed && cooldown_ok);
+                        if !blocked_by_fsm && (can_auto_brief || auto_fwd) {
                             s.boss_poll_in_flight = true;
                             s.boss_last_poll_at = Some(std::time::Instant::now());
                             let cancel = std::sync::Arc::clone(&s.boss_cancel);
@@ -2565,9 +2587,10 @@ pub fn build_and_present(
                                 manual,
                                 auto_mode,
                                 already_briefed,
+                                cooldown_ok,
                                 auto_fwd,
                                 brief_text,
-                                prev_baseline,
+                                rt_snap.fold_injected_url,
                                 cancel,
                                 rounds_used,
                                 max_rounds,
@@ -2588,9 +2611,10 @@ pub fn build_and_present(
                     manual,
                     auto_mode,
                     already_briefed,
+                    cooldown_ok,
                     auto_fwd,
                     brief_text,
-                    prev_baseline,
+                    fold_url_done,
                     cancel,
                     rounds_used,
                     max_rounds,
@@ -2599,29 +2623,80 @@ pub fn build_and_present(
                     let (tx, rx) = mpsc::channel();
                     std::thread::spawn(move || {
                         let Some(port) = crate::cdp::discover_embedded_cdp_port(&pdir) else {
-                            let _ = tx.send((None, None, None));
+                            let _ = tx.send((
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some("CDP port unavailable — detached".to_string()),
+                            ));
                             return;
                         };
-                        let Ok(target) =
-                            crate::cdp::select_boss_page_target(port, url_hint.as_deref())
-                        else {
-                            let _ = tx.send((None, None, None));
-                            return;
-                        };
-                        let Ok(probe) = crate::cdp::probe_boss_page(&target.ws_url) else {
-                            let _ = tx.send((None, None, None));
+                        let target =
+                            match crate::cdp::select_boss_target_safe(port, url_hint.as_deref()) {
+                                Ok(crate::cdp::BossTargetSelection::Attached(t)) => t,
+                                Ok(crate::cdp::BossTargetSelection::AuthOrChallenge(reason)) => {
+                                    let _ = tx.send((
+                                        Some(port),
+                                        None,
+                                        Some(crate::cdp::BossPageProbe {
+                                            state: crate::cdp::BossPageState::NeedsLogin,
+                                            url: url_hint.unwrap_or_default(),
+                                            title: String::new(),
+                                            input_found: false,
+                                            is_streaming: false,
+                                            msg_count: 0,
+                                            last_reply: String::new(),
+                                            reason: Some(reason),
+                                        }),
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                    ));
+                                    return;
+                                }
+                                Err(e) => {
+                                    let _ = tx.send((
+                                        Some(port),
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        Some(e),
+                                    ));
+                                    return;
+                                }
+                            };
+                        let Ok(probe) = crate::cdp::probe_boss_page_for_url(
+                            &target.ws_url,
+                            url_hint.as_deref().or(Some(&target.url)),
+                        ) else {
+                            let _ = tx.send((
+                                Some(port),
+                                Some(target.ws_url),
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some("WebSocket dropped — re-attaching".to_string()),
+                            ));
                             return;
                         };
                         let do_brief = (manual
                             && probe.state == crate::cdp::BossPageState::Ready
                             && probe.input_found
                             && !probe.is_streaming)
-                            || crate::cdp::should_auto_brief(
-                                &probe,
-                                already_briefed,
-                                auto_mode,
-                                false,
-                            );
+                            || (cooldown_ok
+                                && crate::cdp::should_auto_brief(
+                                    &probe,
+                                    already_briefed,
+                                    auto_mode,
+                                    false,
+                                ));
                         if do_brief {
                             let res = crate::cdp::send_and_wait_boss_reply(
                                 port,
@@ -2630,59 +2705,159 @@ pub fn build_and_present(
                                 90,
                                 &cancel,
                             );
-                            let post_probe = crate::cdp::probe_boss_page(&target.ws_url).ok();
-                            let _ = tx.send((Some(probe), Some(res), post_probe));
+                            let post_probe = crate::cdp::probe_boss_page_for_url(
+                                &target.ws_url,
+                                url_hint.as_deref().or(Some(&target.url)),
+                            )
+                            .ok();
+                            let folded = if let Some(ref pp) = post_probe
+                                && pp.state == crate::cdp::BossPageState::Ready
+                            {
+                                crate::cdp::inject_packet_fold(
+                                    &target.ws_url,
+                                    &pp.url,
+                                    url_hint.as_deref(),
+                                )
+                                .ok()
+                                .filter(|&ok| ok)
+                                .map(|_| pp.url.clone())
+                            } else {
+                                None
+                            };
+                            let _ = tx.send((
+                                Some(port),
+                                Some(target.ws_url),
+                                Some(probe),
+                                Some(res),
+                                post_probe,
+                                folded,
+                                None,
+                            ));
                             return;
                         }
-                        let _ = tx.send((Some(probe), None, None));
+                        let folded = if probe.state == crate::cdp::BossPageState::Ready
+                            && fold_url_done.as_deref() != Some(probe.url.as_str())
+                        {
+                            crate::cdp::inject_packet_fold(
+                                &target.ws_url,
+                                &probe.url,
+                                url_hint.as_deref(),
+                            )
+                            .ok()
+                            .filter(|&ok| ok)
+                            .map(|_| probe.url.clone())
+                        } else {
+                            None
+                        };
+                        let _ = tx.send((
+                            Some(port),
+                            Some(target.ws_url),
+                            Some(probe),
+                            None,
+                            None,
+                            folded,
+                            None,
+                        ));
                     });
                     let st_p = Rc::clone(&st);
                     let ref_l = Rc::clone(&actions_w.refresh_leader);
                     let sync_log = Rc::clone(&actions_w.sync_work_log);
                     glib::timeout_add_local(Duration::from_millis(200), move || {
                         match rx.try_recv() {
-                            Ok((maybe_probe, maybe_brief_res, post_probe)) => {
+                            Ok((
+                                maybe_port,
+                                maybe_ws,
+                                maybe_probe,
+                                maybe_brief_res,
+                                post_probe,
+                                folded_url,
+                                detach_err,
+                            )) => {
                                 let mut fwd_to_leader = None;
                                 let mut need_refresh = false;
                                 let mut need_log = false;
+                                let now = std::time::Instant::now();
                                 {
                                     let mut s = st_p.borrow_mut();
                                     s.boss_poll_in_flight = false;
+                                    if let Some(reason) = detach_err {
+                                        s.boss_tab_states
+                                            .entry(tab_id.clone())
+                                            .or_default()
+                                            .mark_detached(Some(reason));
+                                    } else {
+                                        let rt =
+                                            s.boss_tab_states.entry(tab_id.clone()).or_default();
+                                        rt.port = maybe_port;
+                                        rt.ws_url = maybe_ws;
+                                        if let Some(fu) = folded_url {
+                                            rt.fold_injected_url = Some(fu);
+                                        }
+                                    }
                                     if let Some(bres) = maybe_brief_res {
                                         if bres.state == crate::cdp::BossPageState::Ready
                                             && !bres.cancelled
                                             && !bres.timed_out
                                         {
-                                            s.boss_briefed_keys.insert(tab_id.clone());
+                                            let rt = s
+                                                .boss_tab_states
+                                                .entry(tab_id.clone())
+                                                .or_default();
+                                            rt.briefed = true;
+                                            rt.fsm = crate::cdp::BossCdpFsm::Ready;
+                                            rt.last_turn_at = Some(now);
+                                            if let Some(pp) = post_probe {
+                                                let h =
+                                                    (!pp.last_reply.trim().is_empty()).then(|| {
+                                                        crate::cdp::fnv1a_64(
+                                                            pp.last_reply.trim().as_bytes(),
+                                                        )
+                                                    });
+                                                rt.baseline_recorded = true;
+                                                rt.baseline_url = Some(pp.url.clone());
+                                                rt.target_url = Some(pp.url);
+                                                rt.last_reply_hash = h;
+                                                rt.last_forwarded_hash = h;
+                                                rt.reply_stable_since = Some(now);
+                                            }
                                             s.boss_last_status =
                                                 Some(format!("{tab_label} · Briefed"));
-                                            if let Some(pp) = post_probe {
-                                                s.boss_fwd_baseline =
-                                                    Some((pp.url, pp.msg_count, pp.last_reply));
-                                            }
                                             let eid = format!(
                                                 "evt-boss-brief-{}",
                                                 s.active_ws().events.len() + 1
                                             );
                                             s.active_ws_mut().push_event_dedup(Event {
-                                            event_id: eid,
-                                            request_id: "req-boss".to_string(),
-                                            from_panel_id: Some("leader".to_string()),
-                                            to_panel_id: Some("work-log".to_string()),
-                                            connection_id: Some("conn-leader-log".to_string()),
-                                            from_label: "Leader".to_string(),
-                                            to_label: "Boss".to_string(),
-                                            kind: EventKind::LocalAction,
-                                            summary: format!(
-                                                "Briefed Boss ({tab_label}) with role, rules & workers"
-                                            ),
-                                            timestamp: local_hhmm_now(),
-                                            source: "boss".to_string(),
-                                            artifact_ids: Vec::new(),
-                                            action_used: Some("boss_brief".to_string()),
-                                        });
+                                                event_id: eid,
+                                                request_id: "req-boss".to_string(),
+                                                from_panel_id: Some("leader".to_string()),
+                                                to_panel_id: Some("work-log".to_string()),
+                                                connection_id: Some("conn-leader-log".to_string()),
+                                                from_label: "Leader".to_string(),
+                                                to_label: "Boss".to_string(),
+                                                kind: EventKind::LocalAction,
+                                                summary: format!(
+                                                    "Briefed Boss ({tab_label}) with [PF::BRIEF]"
+                                                ),
+                                                timestamp: local_hhmm_now(),
+                                                source: "boss".to_string(),
+                                                artifact_ids: Vec::new(),
+                                                action_used: Some("boss_brief".to_string()),
+                                            });
                                             s.emit_beam("leader", "work-log", SignalTone::Call);
                                             need_log = true;
+                                        } else if matches!(
+                                            bres.state,
+                                            crate::cdp::BossPageState::NeedsLogin
+                                                | crate::cdp::BossPageState::ChallengeBlocked
+                                        ) {
+                                            let msg = bres
+                                                .reason
+                                                .unwrap_or_else(|| bres.state.label().to_string());
+                                            s.boss_tab_states
+                                                .entry(tab_id.clone())
+                                                .or_default()
+                                                .mark_auth_or_challenge(msg.clone());
+                                            s.boss_last_status = Some(msg);
                                         } else if let Some(r) = bres.reason {
                                             s.boss_last_status = Some(r);
                                         }
@@ -2692,68 +2867,101 @@ pub fn build_and_present(
                                             probe.state,
                                             crate::cdp::BossPageState::NeedsLogin
                                                 | crate::cdp::BossPageState::ChallengeBlocked
-                                        ) && manual
-                                        {
-                                            s.boss_last_status = probe
+                                        ) {
+                                            let msg = probe
                                                 .reason
                                                 .clone()
-                                                .or_else(|| Some(probe.state.label().to_string()));
+                                                .unwrap_or_else(|| probe.state.label().to_string());
+                                            s.boss_tab_states
+                                                .entry(tab_id.clone())
+                                                .or_default()
+                                                .mark_auth_or_challenge(msg.clone());
+                                            s.boss_last_status = Some(msg);
                                             need_refresh = true;
-                                        }
-                                        if auto_fwd && !s.boss_busy && rounds_used < max_rounds {
-                                            let (next_base, maybe_reply) =
-                                                crate::cdp::check_direct_reply_forward(
-                                                    &probe,
-                                                    &prev_baseline,
-                                                );
-                                            s.boss_fwd_baseline = next_base;
-                                            if let Some(reply) = maybe_reply
-                                                && s.is_leader_live()
-                                            {
-                                                s.boss_rounds_used += 1;
-                                                let rnow = s.boss_rounds_used;
-                                                let preview: String =
-                                                    reply.chars().take(68).collect();
-                                                let eid = format!(
-                                                    "evt-boss-fwd-{}",
-                                                    s.active_ws().events.len() + 1
-                                                );
-                                                s.active_ws_mut().push_event_dedup(Event {
-                                                event_id: eid,
-                                                request_id: "req-boss-fwd".to_string(),
-                                                from_panel_id: Some("leader".to_string()),
-                                                to_panel_id: Some("work-log".to_string()),
-                                                connection_id: Some("conn-leader-log".to_string()),
-                                                from_label: "Boss".to_string(),
-                                                to_label: "Leader".to_string(),
-                                                kind: EventKind::Returned,
-                                                summary: format!(
-                                                    "Fwd Boss → Leader ({rnow}/{max_rounds}): {preview}"
-                                                ),
-                                                timestamp: local_hhmm_now(),
-                                                source: "boss".to_string(),
-                                                artifact_ids: Vec::new(),
-                                                action_used: Some("boss_fwd".to_string()),
-                                            });
-                                                s.emit_beam(
-                                                    "leader",
-                                                    "work-log",
-                                                    SignalTone::Return,
-                                                );
-                                                let msg = format!(
-                                                    "[BOSS DIRECT REPLY ({rnow}/{max_rounds}) from {tab_label}]\n{reply}\n[/BOSS DIRECT REPLY]"
-                                                );
-                                                fwd_to_leader =
-                                                    Some((s.session(Role::Leader).clone(), msg));
-                                                need_log = true;
-                                                need_refresh = true;
-                                            }
                                         } else {
-                                            s.boss_fwd_baseline = Some((
-                                                probe.url,
-                                                probe.msg_count,
-                                                probe.last_reply,
-                                            ));
+                                            let maybe_reply = {
+                                                let rt = s
+                                                    .boss_tab_states
+                                                    .entry(tab_id.clone())
+                                                    .or_default();
+                                                crate::cdp::evaluate_protocol_fwd(rt, &probe, now)
+                                            };
+                                            if auto_fwd
+                                                && !s.boss_busy
+                                                && rounds_used < max_rounds
+                                                && let Some(reply) = maybe_reply
+                                            {
+                                                let verdict =
+                                                    crate::cdp::parse_boss_verdict(&reply);
+                                                s.boss_last_verdict = Some(verdict.clone());
+                                                match verdict.decision {
+                                                    crate::cdp::BossDecision::Stop => {
+                                                        s.active_ws_mut().boss_auto_mode = false;
+                                                        s.boss_rounds_used = 0;
+                                                        s.boss_cancel.store(
+                                                            true,
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                        );
+                                                        s.boss_last_status = Some(
+                                                            "Boss VERDICT: STOP · Auto paused"
+                                                                .to_string(),
+                                                        );
+                                                        need_refresh = true;
+                                                    }
+                                                    _ => {
+                                                        if s.is_leader_live() {
+                                                            s.boss_rounds_used += 1;
+                                                            let rnow = s.boss_rounds_used;
+                                                            if verdict.decision
+                                                                == crate::cdp::BossDecision::NeedInfo
+                                                            {
+                                                                s.boss_last_status = Some(
+                                                                    "Boss → Leader (fetching info…)"
+                                                                        .to_string(),
+                                                                );
+                                                            }
+                                                            let preview = crate::cdp::truncate_line(
+                                                                &reply, 68,
+                                                            );
+                                                            let eid = format!(
+                                                                "evt-boss-fwd-{}",
+                                                                s.active_ws().events.len() + 1
+                                                            );
+                                                            s.active_ws_mut().push_event_dedup(Event {
+                                                                event_id: eid,
+                                                                request_id: "req-boss-fwd".to_string(),
+                                                                from_panel_id: Some("leader".to_string()),
+                                                                to_panel_id: Some("work-log".to_string()),
+                                                                connection_id: Some("conn-leader-log".to_string()),
+                                                                from_label: "Boss".to_string(),
+                                                                to_label: "Leader".to_string(),
+                                                                kind: EventKind::Returned,
+                                                                summary: format!(
+                                                                    "Fwd Boss → Leader ({rnow}/{max_rounds}): {preview}"
+                                                                ),
+                                                                timestamp: local_hhmm_now(),
+                                                                source: "boss".to_string(),
+                                                                artifact_ids: Vec::new(),
+                                                                action_used: Some("boss_fwd".to_string()),
+                                                            });
+                                                            s.emit_beam(
+                                                                "leader",
+                                                                "work-log",
+                                                                SignalTone::Return,
+                                                            );
+                                                            let msg = format!(
+                                                                "[BOSS DIRECT REPLY ({rnow}/{max_rounds}) from {tab_label}]\n{reply}\n[/BOSS DIRECT REPLY]"
+                                                            );
+                                                            fwd_to_leader = Some((
+                                                                s.session(Role::Leader).clone(),
+                                                                msg,
+                                                            ));
+                                                            need_log = true;
+                                                            need_refresh = true;
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -4038,6 +4246,7 @@ fn handle_pf_ipc_request(
                 last_status,
                 last_verdict,
                 last_council,
+                fsm,
             ) = {
                 let s = st.borrow();
                 let ws = s.active_ws();
@@ -4045,8 +4254,13 @@ fn handle_pf_ipc_request(
                 let emb = boss
                     .as_ref()
                     .is_some_and(|t| s.app_stage.boss_tab(&t.id).is_some());
+                let fsm = boss
+                    .as_ref()
+                    .and_then(|t| s.boss_tab_states.get(&t.id))
+                    .map(|rt| rt.fsm)
+                    .unwrap_or(crate::cdp::BossCdpFsm::Detached);
                 (
-                    s.stage_profile_dir(),
+                    s.boss_profile_dir(),
                     boss,
                     emb,
                     ws.boss_auto_mode,
@@ -4057,6 +4271,7 @@ fn handle_pf_ipc_request(
                     s.boss_last_status.clone(),
                     s.boss_last_verdict.clone(),
                     s.boss_last_council_summary.clone(),
+                    fsm,
                 )
             };
             let url_hint = active_boss.as_ref().and_then(|t| t.url.clone());
@@ -4065,7 +4280,11 @@ fn handle_pf_ipc_request(
                 let port = crate::cdp::discover_embedded_cdp_port(&profile_dir);
                 let probe = port.and_then(|p| {
                     let tgt = crate::cdp::select_boss_page_target(p, url_hint.as_deref()).ok()?;
-                    crate::cdp::probe_boss_page(&tgt.ws_url).ok()
+                    crate::cdp::probe_boss_page_for_url(
+                        &tgt.ws_url,
+                        url_hint.as_deref().or(Some(&tgt.url)),
+                    )
+                    .ok()
                 });
                 let _ = tx.send((port, probe));
             });
@@ -4084,6 +4303,7 @@ fn handle_pf_ipc_request(
                         "tab": active_boss,
                         "embedded_running": has_embedded,
                         "cdp_port": port,
+                        "fsm": fsm,
                         "auto_mode": auto_mode,
                         "auto_forward_direct": auto_fwd,
                         "busy": busy,
@@ -4107,7 +4327,7 @@ fn handle_pf_ipc_request(
             let pkt = {
                 let s = st.borrow();
                 let proj = infer_workspace_project_dir(s.active_ws());
-                crate::cdp::build_evidence_packet(s.active_ws(), proj.as_deref())
+                crate::cdp::build_evidence_packet(s.active_ws(), proj.as_deref(), false)
             };
             let _ = rep_tx.send(PfResponse::ok(json!({ "evidence": pkt })));
         }
@@ -4186,7 +4406,7 @@ fn handle_pf_ipc_request(
                 let _ = rep_tx.send(PfResponse::ok(json!({
                     "opened": true,
                     "tab": boss,
-                    "profile_dir": s.stage_profile_dir().display().to_string(),
+                    "profile_dir": s.boss_profile_dir().display().to_string(),
                 })));
             } else {
                 let _ =
@@ -4202,6 +4422,9 @@ fn handle_pf_ipc_request(
                     .store(true, std::sync::atomic::Ordering::Relaxed);
                 s.boss_rounds_used = 0;
                 s.boss_busy = false;
+                for rt in s.boss_tab_states.values_mut() {
+                    rt.reset_manual_hold();
+                }
                 s.boss_last_status = Some("Stopped".to_string());
             }
             (actions_c.refresh_leader)();
@@ -4216,6 +4439,11 @@ fn handle_pf_ipc_request(
         } => {
             let prep = {
                 let mut s = st.borrow_mut();
+                let active_tid = s.active_boss_tab().map(|t| t.id.clone());
+                let gate_err = active_tid
+                    .as_deref()
+                    .and_then(|id| s.boss_tab_states.get(id))
+                    .and_then(|rt| rt.can_start_automated_turn(std::time::Instant::now()).err());
                 if !s.active_ws().boss_auto_mode {
                     Err(
                         "Boss Auto mode is paused — toggle Auto ON in the Leader tab bar."
@@ -4223,6 +4451,8 @@ fn handle_pf_ipc_request(
                     )
                 } else if s.boss_busy {
                     Err("Boss is already processing a request — wait or click Stop.".to_string())
+                } else if let Some(msg) = gate_err {
+                    Err(msg)
                 } else {
                     let max_r = s.active_ws().boss_max_rounds.max(1);
                     if s.boss_rounds_used >= max_r {
@@ -4231,26 +4461,36 @@ fn handle_pf_ipc_request(
                             s.boss_rounds_used
                         ))
                     } else {
-                        let pdir = s.stage_profile_dir();
+                        let pdir = s.boss_profile_dir();
                         let url_hint = target
                             .as_deref()
                             .and_then(|t| crate::cdp::resolve_boss_target(t).map(|(_, u)| u))
                             .or_else(|| s.active_boss_tab().and_then(|t| t.url.clone()));
                         let mut full_prompt = String::new();
                         if include_context {
-                            full_prompt
-                                .push_str(&crate::cdp::build_boss_context_snapshot(s.active_ws()));
+                            full_prompt.push_str(&boss_brief_for_state(&s));
                         }
                         if include_evidence {
                             let proj = infer_workspace_project_dir(s.active_ws());
+                            let want_shots = s
+                                .boss_last_verdict
+                                .as_ref()
+                                .is_some_and(crate::cdp::BossVerdict::wants_screenshot)
+                                || prompt.to_ascii_lowercase().contains("screenshot");
                             full_prompt.push_str(&crate::cdp::build_evidence_packet(
                                 s.active_ws(),
                                 proj.as_deref(),
+                                want_shots,
                             ));
                         }
                         full_prompt.push_str(&prompt);
                         s.boss_busy = true;
                         s.boss_rounds_used += 1;
+                        if let Some(ref tid) = active_tid {
+                            let rt = s.boss_tab_states.entry(tid.clone()).or_default();
+                            rt.fsm = crate::cdp::BossCdpFsm::Sending;
+                            rt.last_turn_at = Some(std::time::Instant::now());
+                        }
                         s.boss_cancel
                             .store(false, std::sync::atomic::Ordering::Relaxed);
                         s.boss_last_status =
@@ -4258,6 +4498,7 @@ fn handle_pf_ipc_request(
                         let cancel = std::sync::Arc::clone(&s.boss_cancel);
                         s.emit_beam("leader", "work-log", SignalTone::Call);
                         Ok((
+                            active_tid,
                             pdir,
                             url_hint,
                             full_prompt,
@@ -4268,7 +4509,7 @@ fn handle_pf_ipc_request(
                     }
                 }
             };
-            let (pdir, url_hint, full_prompt, round_n, max_r, cancel) = match prep {
+            let (active_tid, pdir, url_hint, full_prompt, round_n, max_r, cancel) = match prep {
                 Ok(v) => v,
                 Err(msg) => {
                     let _ = rep_tx.send(PfResponse::err(msg));
@@ -4314,9 +4555,32 @@ fn handle_pf_ipc_request(
                         let mut s = st_c.borrow_mut();
                         s.boss_busy = false;
                         s.boss_last_verdict = Some(verdict.clone());
+                        if let Some(ref tid) = active_tid {
+                            let rt = s.boss_tab_states.entry(tid.clone()).or_default();
+                            rt.last_turn_at = Some(std::time::Instant::now());
+                            if matches!(
+                                res.state,
+                                crate::cdp::BossPageState::NeedsLogin
+                                    | crate::cdp::BossPageState::ChallengeBlocked
+                            ) {
+                                rt.mark_auth_or_challenge(
+                                    res.reason
+                                        .clone()
+                                        .unwrap_or_else(|| res.state.label().to_string()),
+                                );
+                            } else if res.state == crate::cdp::BossPageState::Ready {
+                                rt.fsm = crate::cdp::BossCdpFsm::Ready;
+                            } else {
+                                rt.mark_detached(res.reason.clone());
+                            }
+                        }
                         let mut tone = SignalTone::Return;
                         let verdict_tag = verdict.decision.label();
                         match verdict.decision {
+                            crate::cdp::BossDecision::NeedInfo => {
+                                s.boss_last_status =
+                                    Some("Boss → Leader (fetching info…)".to_string());
+                            }
                             crate::cdp::BossDecision::Stop => {
                                 s.active_ws_mut().boss_auto_mode = false;
                                 s.boss_rounds_used = 0;
@@ -6251,10 +6515,89 @@ fn infer_workspace_project_dir(ws: &crate::model::WorkspaceData) -> Option<PathB
     std::env::current_dir().ok()
 }
 
+pub(crate) fn leader_identity_summary(s: &AppState) -> String {
+    let turn = format!("{:?}", s.turn_state(Role::Leader).state);
+    if let Some(det) = s.live_harness(Role::Leader) {
+        format!("{} ({turn})", det.model_badge())
+    } else if s.is_leader_live() {
+        format!("Live CLI ({turn})")
+    } else {
+        "Shell idle (no AI Leader harness attached)".to_string()
+    }
+}
+
+pub(crate) fn connectors_policy_summary(s: &AppState) -> String {
+    let parts: Vec<String> = s
+        .connectors
+        .entries
+        .iter()
+        .map(|e| {
+            let st = if e.enabled { "ON" } else { "OFF" };
+            format!("{} {} ({st})", e.id.label(), e.scope.label())
+        })
+        .collect();
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
+pub(crate) fn boss_brief_for_state(s: &AppState) -> String {
+    let proj = infer_workspace_project_dir(s.active_ws());
+    crate::cdp::build_boss_context_snapshot_full(
+        s.active_ws(),
+        &leader_identity_summary(s),
+        proj.as_deref(),
+        &connectors_policy_summary(s),
+        s.boss_cdp_opt_in,
+    )
+}
+
+/// Cross-distro internal GTK4 window capture (`WidgetPaintable` + `Snapshot` + `render_texture`).
+/// Works on Hyprland, Sway, GNOME, KDE, X11, and Windows with zero external CLI dependencies.
+pub(crate) fn capture_widget_to_png_and_clipboard(
+    widget: &gtk::Widget,
+    save_path: &std::path::Path,
+) -> Result<(i32, i32), String> {
+    let win = widget
+        .root()
+        .and_downcast::<gtk::Window>()
+        .ok_or_else(|| "No root GTK window to capture".to_string())?;
+    let w = win.width();
+    let h = win.height();
+    if w <= 0 || h <= 0 {
+        return Err("Window has zero dimensions".to_string());
+    }
+    let renderer = win
+        .renderer()
+        .ok_or_else(|| "GTK renderer unavailable".to_string())?;
+    let paintable = gtk::WidgetPaintable::new(Some(&win));
+    let snapshot = gtk::Snapshot::new();
+    paintable.snapshot(&snapshot, f64::from(w), f64::from(h));
+    let node = snapshot
+        .to_node()
+        .ok_or_else(|| "Empty widget snapshot".to_string())?;
+    let bounds = gtk::graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
+    let tex = renderer.render_texture(&node, Some(&bounds));
+    if let Some(parent) = save_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    tex.save_to_png(save_path)
+        .map_err(|e| format!("Failed saving PNG: {e}"))?;
+    widget.clipboard().set_texture(&tex);
+    Ok((w, h))
+}
+
 fn build_layer_health_json(s: &AppState) -> Value {
     let ws = s.active_ws();
-    let pdir = s.stage_profile_dir();
+    let pdir = s.boss_profile_dir();
     let cdp_port = crate::cdp::discover_embedded_cdp_port(&pdir);
+    let boss_fsm = s
+        .active_boss_tab()
+        .and_then(|t| s.boss_tab_states.get(&t.id))
+        .map(|rt| rt.fsm.label())
+        .unwrap_or("Detached");
     let last_frame_rect = s
         .active_boss_tab()
         .and_then(|t| s.app_stage.boss_tab(&t.id))
@@ -6279,11 +6622,14 @@ fn build_layer_health_json(s: &AppState) -> Value {
             "events": ws.events.len(),
         },
         "l4_harness": {
+            "leader": leader_identity_summary(s),
             "leader_live": s.is_leader_live(),
             "leader_turn": format!("{:?}", s.turn_state(Role::Leader).state),
             "boss_auto_mode": ws.boss_auto_mode,
             "boss_auto_forward_direct": ws.boss_auto_forward_direct,
             "boss_cdp_opt_in": s.boss_cdp_opt_in,
+            "boss_fsm": boss_fsm,
+            "boss_profile_dir": pdir.display().to_string(),
             "boss_rounds": format!("{}/{}", s.boss_rounds_used, ws.boss_max_rounds.max(1)),
             "boss_last_verdict": s.boss_last_verdict,
             "boss_last_council": s.boss_last_council_summary,
@@ -6334,8 +6680,8 @@ fn handle_boss_council_async(
         let proj = infer_workspace_project_dir(s.active_ws());
         let pkt = format!(
             "{}{}{}",
-            crate::cdp::build_boss_context_snapshot(s.active_ws()),
-            crate::cdp::build_evidence_packet(s.active_ws(), proj.as_deref()),
+            boss_brief_for_state(&s),
+            crate::cdp::build_evidence_packet(s.active_ws(), proj.as_deref(), false),
             prompt
         );
         s.boss_busy = true;
@@ -6346,7 +6692,7 @@ fn handle_boss_council_async(
             boss_tabs.len()
         ));
         (
-            s.stage_profile_dir(),
+            s.boss_profile_dir(),
             boss_tabs,
             pkt,
             std::sync::Arc::clone(&s.boss_cancel),
